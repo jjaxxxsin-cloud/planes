@@ -1,0 +1,36 @@
+{
+  "url": "http://127.0.0.1:8080/",
+  "viewports": {
+    "desktop": {
+      "width": 1280,
+      "height": 800,
+      "status": 200,
+      "title": "LANTERN",
+      "hasCanvas": false,
+      "bodyTextLen": 2142,
+      "bodyTextHash": "3c5eee3bda129a109c216f30a9dc6610a70e96f8acebc0443a619ae8e6a614c5",
+      "bodyTextPrefix": "LANTERN Air picture and local watch 22:16:28Z adsb.lol + adsb.fi",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview.png"
+    },
+    "mobile": {
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "title": "LANTERN",
+      "hasCanvas": false,
+      "bodyTextLen": 2142,
+      "bodyTextHash": "6d8344bd1066bb306a08dba4d34c131a40d78071f3950edb4de70fd9b622bd7c",
+      "bodyTextPrefix": "LANTERN Air picture and local watch 22:16:29Z adsb.lol + adsb.fi",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview-mobile.png"
+    }
+  },
+  "brandWarnings": [],
+  "authWarnings": [],
+  "verdictFile": "/workspace/screenshots/app-builder-preview.json"
+}

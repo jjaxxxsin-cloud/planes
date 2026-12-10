@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="LANTERN">
+  <rect width="32" height="32" rx="7" fill="#101410"/>
+  <path d="M12.4 7.2c.2-2.1 7-2.1 7.2 0" fill="none" stroke="#e0a24a" stroke-width="2.2" stroke-linecap="round"/>
+  <rect x="11.2" y="8" width="9.6" height="2.2" rx="0.6" fill="#e0a24a"/>
+  <rect x="9.4" y="10.8" width="13.2" height="12.4" rx="1.6" fill="#e0a24a"/>
+  <rect x="11.6" y="13" width="8.8" height="8" rx="0.7" fill="#101410"/>
+  <rect x="14.6" y="14.4" width="2.8" height="5.2" rx="1.2" fill="#6fbfa4"/>
+  <rect x="10.6" y="23.8" width="10.8" height="2.2" rx="0.5" fill="#e0a24a"/>
+</svg>
