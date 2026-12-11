@@ -517,7 +517,7 @@ async function pullSky(
   const airborne = aircraft.filter((craft) => !craft.ground).length;
   const data = {
     updated: new Date().toISOString(),
-    note: `${airborne} airborne · ${sky.ac.length} broadcasting inside 40 nm`,
+    note: `${airborne} airborne · ${sky.ac.length} broadcasting inside 46 miles`,
     aircraft: aircraft.slice(0, 40),
   };
   skyCache.set(key, { at: Date.now(), data });
@@ -643,7 +643,7 @@ async function loadPlace(lat: number, lon: number): Promise<PlaceBrief> {
     ok: sky.aircraft.length > 0 || Boolean(city),
     city,
     note: sky.aircraft.length
-      ? "Weather is National Weather Service. Overhead is whoever is broadcasting within 40 nautical miles."
+      ? "Weather is National Weather Service. Overhead is whoever is broadcasting within 46 miles."
       : sky.note,
     alerts,
     forecast,

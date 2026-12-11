@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bookmark, Gauge, LayoutDashboard, MapPin, Plane, Radio, RefreshCw, Search } from "lucide-react";
-import { cardinal, formatAlt, overheadFacts, roleRank, ROLES, type Overhead, type PlaceHit, type Role, type Track } from "@/lib/air-types";
+import { cardinal, formatAlt, formatMiles, formatSpeed, overheadFacts, roleRank, ROLES, type Overhead, type PlaceHit, type Role, type Track } from "@/lib/air-types";
 import { getDefcon, getOverhead, getPicture, getPlace, getWire, refreshDefcon, refreshPlace, refreshWire } from "@/lib/desk.functions";
 import { AirMap, type MapPoint } from "./AirMap";
 import { LevelPanel } from "./LevelPanel";
@@ -466,7 +466,7 @@ export function DeskApp() {
             </div>
             <dl className="mt-3 grid grid-cols-2 gap-2 text-sm">
               <Fact label="Alt" value={formatAlt(selectedTrack)} />
-              <Fact label="Speed" value={`${selectedTrack.gs} kt`} />
+              <Fact label="Speed" value={formatSpeed(selectedTrack.gs)} />
               <Fact label="Hex" value={selectedTrack.hex.toUpperCase()} />
               <Fact label="Tail" value={selectedTrack.reg || "—"} />
               <Fact label="Squawk" value={selectedTrack.squawk || "—"} />
@@ -637,7 +637,7 @@ function OverheadBoard({
                 <span className="font-mono text-sm">{item.callsign}</span>
                 <span className="font-mono text-sm text-primary">
                   {item.bearing != null ? `${cardinal(item.bearing)} ` : ""}
-                  {item.distNm} nm
+                  {formatMiles(item.distNm)}
                 </span>
               </span>
               <span className="mt-1 block text-sm text-muted">
@@ -648,7 +648,7 @@ function OverheadBoard({
             </button>
           </li>
         ))}
-        {!loading && craft.length === 0 && <li className="text-sm text-muted">Nothing is broadcasting inside 40 nm.</li>}
+        {!loading && craft.length === 0 && <li className="text-sm text-muted">Nothing is broadcasting inside 46 miles.</li>}
       </ul>
     </section>
   );

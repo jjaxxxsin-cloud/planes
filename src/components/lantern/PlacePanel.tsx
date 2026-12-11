@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { Overhead, PlaceBrief, PlaceHit } from "@/lib/air-types";
-import { cardinal, overheadFacts } from "@/lib/air-types";
+import { cardinal, formatMiles, overheadFacts } from "@/lib/air-types";
 import { searchPlaces } from "@/lib/desk.functions";
 
 const QUICK: PlaceHit[] = [
@@ -185,7 +185,7 @@ export function PlacePanel({
                   <span className="font-mono text-sm">{craft.callsign}</span>
                   <span className="font-mono text-sm text-primary">
                     {craft.bearing != null ? `${cardinal(craft.bearing)} ` : ""}
-                    {craft.distNm} nm
+                    {formatMiles(craft.distNm)}
                   </span>
                 </span>
                 <span className="mt-1 block text-sm text-muted">
@@ -197,7 +197,7 @@ export function PlacePanel({
             );
           })}
           {!loading && (live ?? brief?.overhead ?? []).length === 0 && (
-            <li className="text-sm text-muted">Nothing broadcasting inside 40 nm right now.</li>
+            <li className="text-sm text-muted">Nothing broadcasting inside 46 miles right now.</li>
           )}
         </ul>
       </section>

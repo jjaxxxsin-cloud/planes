@@ -309,19 +309,37 @@ export function theaterOf(lat: number, lon: number): Theater {
   return "Other";
 }
 
+const NM_TO_MI = 1.15078;
+
+export function formatMiles(nm: number): string {
+  return `${(nm * NM_TO_MI).toFixed(1)} mi`;
+}
+
+export function formatSpeed(knots: number): string {
+  return `${Math.round(knots * NM_TO_MI).toLocaleString("en-US")} mph`;
+}
+
+export function formatFeet(ft: number): string {
+  return `${Math.round(ft).toLocaleString("en-US")} ft`;
+}
+
 export function cardinal(deg: number): string {
   const cards = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
   return cards[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
 }
 
 export function overheadFacts(craft: Overhead, heardS: number): string {
-  const alt = craft.ground ? "ground" : craft.altFt != null ? `${Math.round(craft.altFt).toLocaleString("en-US")} ft` : null;
+  const alt = craft.ground ? "ground" : craft.altFt != null ? formatFeet(craft.altFt) : null;
+  const climb =
+    craft.climb != null && Math.abs(craft.climb) >= 100
+      ? `${craft.climb > 0 ? "+" : "−"}${formatFeet(Math.abs(craft.climb))}/min`
+      : null;
   const bits = [
     alt,
-    `${Math.round(craft.gs)} kt`,
+    formatSpeed(craft.gs),
     craft.track != null ? `hdg ${String(Math.round(craft.track)).padStart(3, "0")}` : null,
     craft.squawk ? `sq ${craft.squawk}` : null,
-    craft.climb != null && Math.abs(craft.climb) >= 100 ? `${craft.climb > 0 ? "+" : ""}${Math.round(craft.climb)} fpm` : null,
+    climb,
     craft.reg && craft.reg !== craft.callsign ? craft.reg : null,
     `heard ${heardS}s`,
   ];
@@ -329,9 +347,8 @@ export function overheadFacts(craft: Overhead, heardS: number): string {
 }
 
 export function formatAlt(track: Track): string {
-  if (track.ground || track.altFt == null) return "GND";
-  if (track.altFt >= 18000) return `FL${String(Math.round(track.altFt / 100)).padStart(3, "0")}`;
-  return `${Math.round(track.altFt).toLocaleString("en-US")} ft`;
+  if (track.ground || track.altFt == null) return "ground";
+  return formatFeet(track.altFt);
 }
 
 export const ROLES: Array<Role | "All"> = ["All", ...RANK];
