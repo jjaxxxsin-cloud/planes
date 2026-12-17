@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bookmark, Gauge, LayoutDashboard, MapPin, Plane, Radio, RefreshCw, Search } from "lucide-react";
-import { cardinal, formatAlt, formatMiles, formatSpeed, overheadFacts, roleRank, ROLES, type Overhead, type PlaceHit, type Role, type Track } from "@/lib/air-types";
-import { getDefcon, getOverhead, getPicture, getPlace, getWire, refreshDefcon, refreshPlace, refreshWire } from "@/lib/desk.functions";
-import { AirMap, type MapPoint } from "./AirMap";
+import { Bookmark, Gauge, MapPin, Plane, Radio, RefreshCw, Search } from "lucide-react";
+import { formatAlt, formatSpeed, roleRank, ROLES, type PlaceHit, type Role, type Track } from "@/lib/air-types";
+import { getDefcon, getOverhead, getPicture, getPlace, getRadar, getWire, refreshDefcon, refreshPlace, refreshWire } from "@/lib/desk.functions";
+import { AirMap } from "./AirMap";
 import { LevelPanel } from "./LevelPanel";
 import { PlacePanel } from "./PlacePanel";
 
@@ -84,7 +84,6 @@ export function DeskApp() {
   const picture = useQuery({
     queryKey: ["picture"],
     queryFn: () => getPicture(),
-    refetchInterval: 20_000,
   });
 
   const wire = useQuery({
@@ -105,6 +104,13 @@ export function DeskApp() {
     refetchInterval: 45_000,
   });
 
+  const radar = useQuery({
+    queryKey: ["radar", place.lat, place.lon],
+    queryFn: () => getRadar({ data: { lat: place.lat, lon: place.lon } }),
+    staleTime: 5 * 60_000,
+    refetchInterval: 5 * 60_000,
+  });
+
   const sky = useQuery({
     queryKey: ["sky", place.lat, place.lon],
     queryFn: () => getOverhead({ data: { lat: place.lat, lon: place.lon } }),
@@ -112,13 +118,25 @@ export function DeskApp() {
 
   useEffect(() => {
     const pull = () => {
+      void getPicture().then((data) => {
+        client.setQueryData(["picture"], data);
+      });
+    };
+    pull();
+    const id = window.setInterval(pull, 2_000);
+    return () => window.clearInterval(id);
+  }, [client]);
+
+  useEffect(() => {
+    if (tab !== "local") return;
+    const pull = () => {
       void getOverhead({ data: { lat: place.lat, lon: place.lon } }).then((data) => {
         client.setQueryData(["sky", place.lat, place.lon], data);
       });
     };
-    const id = window.setInterval(pull, 1_000);
+    const id = window.setInterval(pull, 2_000);
     return () => window.clearInterval(id);
-  }, [client, place.lat, place.lon]);
+  }, [client, place.lat, place.lon, tab]);
 
   useEffect(() => {
     if ((place.label === "Here" || place.label === "This phone") && local.data?.city) {
@@ -145,19 +163,10 @@ export function DeskApp() {
           track.desc.toLowerCase().includes(needle)
         );
       })
-      .sort((a, b) => {
-        if (a.emergency !== b.emergency) return a.emergency ? -1 : 1;
-        const rank = roleRank(a.role) - roleRank(b.role);
-        if (rank !== 0) return rank;
-        return (b.altFt ?? 0) - (a.altFt ?? 0);
-      });
+      .sort((a, b) => a.seen - b.seen || roleRank(a.role) - roleRank(b.role));
   }, [aircraft, airOnly, role, query]);
 
   const selectedTrack = aircraft.find((track) => track.hex === selected) ?? null;
-  const airborne = aircraft.filter((track) => !track.ground);
-  const tankers = airborne.filter((track) => track.role === "Tanker").length;
-  const isr = airborne.filter((track) => track.role === "ISR").length;
-  const priority = airborne.filter((track) => roleRank(track.role) <= 3).slice(0, 6);
 
   function togglePin(track: Track) {
     setPins((current) => {
@@ -192,7 +201,7 @@ export function DeskApp() {
     const picked = next.label === "This phone" && local.data?.city ? { ...next, label: local.data.city } : next;
     setPlace(picked);
     localStorage.setItem(PLACE_KEY, JSON.stringify(picked));
-    setTab("local");
+    setTab("desk");
   }
 
   async function reloadPlace() {
@@ -210,61 +219,40 @@ export function DeskApp() {
       <header className="sticky top-0 z-20 border-b border-border bg-bg/95 px-4 py-3 backdrop-blur">
         <div className="flex items-baseline justify-between gap-3">
           <div>
-            <p className="font-mono text-xs tracking-widest text-primary">LANTERN</p>
-            <h1 className="text-lg font-semibold leading-tight">Air picture and local watch</h1>
+            <p className="font-mono text-xs tracking-widest text-primary">
+              {tab === "local" ? "LOCAL WATCH" : "MILITARY"}
+            </p>
+            <h1 className="text-lg font-semibold leading-tight">
+              {tab === "local" ? local.data?.city || place.label : "Drones and fresh tracks"}
+            </h1>
           </div>
-          <p className="font-mono text-sm text-muted">{zulu || "—"}</p>
+          <p className="font-mono text-sm text-primary">
+            {picture.data?.updated
+              ? `live ${Math.max(0, Math.round((now - Date.parse(picture.data.updated)) / 1000))}s`
+              : "linking"}
+          </p>
         </div>
         <p className="mt-1 text-sm text-muted">
-          adsb.lol + adsb.fi · only aircraft that are broadcasting
+          {tab === "local"
+            ? sky.data?.note || "Weather, overhead traffic, and headlines for this point."
+            : picture.data?.sources.map((source) => `${source.id} ${source.detail}`).join(" · ") ||
+              "Pinging ADS-B military feeds."}
         </p>
       </header>
 
       <main className="flex-1 px-4 pb-28 pt-4">
         {tab === "desk" && (
-          <DeskHome
-            airborne={airborne.length}
-            tankers={tankers}
-            isr={isr}
-            priority={priority}
-            pictureError={picture.isError}
-            pictureLoading={picture.isPending}
-            sources={picture.data?.sources}
-            updated={picture.data?.updated}
-            wireItems={wire.data?.items.slice(0, 4) ?? []}
-            nemicoNote={wire.data?.nemico.note}
-            onOpenAir={() => setTab("air")}
-            onOpenWire={() => setTab("wire")}
-            onOpenLevel={() => setTab("level")}
-            onOpenLocal={() => setTab("local")}
-            placeLabel={local.data?.city || place.label}
-            placeAlerts={local.data?.alerts.length ?? null}
-            placeOverhead={sky.data?.aircraft.length ?? local.data?.overhead.length ?? null}
-            sky={sky.data?.aircraft ?? []}
-            skyNote={sky.data?.note ?? ""}
-            skyUpdated={sky.data?.updated ?? ""}
-            skyLoading={sky.isPending}
+          <MilBoard
+            tracks={aircraft}
+            updated={picture.data?.updated ?? ""}
+            loading={picture.isPending && aircraft.length === 0}
             now={now}
-            place={place}
-            defconLevel={defcon.data?.level ?? null}
-            defconName={defcon.data?.codename ?? ""}
-            onSelect={(hex) => {
-              setSelected(hex);
-              setTab("air");
-            }}
+            selected={selected}
+            onSelect={setSelected}
           />
         )}
 
-        {tab === "level" && (
-          <LevelPanel
-            brief={defcon.data}
-            loading={defcon.isPending}
-            error={defcon.isError}
-            onRefresh={() => void reloadDefcon()}
-          />
-        )}
-
-        {tab === "local" && (
+        {(tab === "local") && (
           <PlacePanel
             label={place.label}
             brief={local.data}
@@ -276,6 +264,19 @@ export function DeskApp() {
             liveNote={sky.data?.note}
             liveUpdated={sky.data?.updated}
             now={now}
+            lat={place.lat}
+            lon={place.lon}
+            radar={radar.data}
+            radarLoading={radar.isPending}
+          />
+        )}
+
+        {tab === "level" && (
+          <LevelPanel
+            brief={defcon.data}
+            loading={defcon.isPending}
+            error={defcon.isError}
+            onRefresh={() => void reloadDefcon()}
           />
         )}
 
@@ -290,6 +291,7 @@ export function DeskApp() {
                   lon: track.lon,
                   label: `${track.callsign} · ${track.type}`,
                   hot: roleRank(track.role) <= 3 || track.emergency,
+                  heading: track.track,
                 }))}
                 selected={selected}
                 onSelect={setSelected}
@@ -487,8 +489,8 @@ export function DeskApp() {
 
       <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-bg">
         <div className="mx-auto grid max-w-lg grid-cols-6 md:max-w-5xl">
-          <NavButton label="Desk" active={tab === "desk"} onClick={() => setTab("desk")}>
-            <LayoutDashboard className="size-4" aria-hidden />
+          <NavButton label="Live" active={tab === "desk"} onClick={() => setTab("desk")}>
+            <Plane className="size-4" aria-hidden />
           </NavButton>
           <NavButton label="Local" active={tab === "local"} onClick={() => setTab("local")}>
             <MapPin className="size-4" aria-hidden />
@@ -508,6 +510,100 @@ export function DeskApp() {
         </div>
       </nav>
     </div>
+  );
+}
+
+function MilBoard({
+  tracks,
+  updated,
+  loading,
+  now,
+  selected,
+  onSelect,
+}: {
+  tracks: Track[];
+  updated: string;
+  loading: boolean;
+  now: number;
+  selected: string | null;
+  onSelect: (hex: string) => void;
+}) {
+  const age = updated ? Math.max(0, Math.round((now - Date.parse(updated)) / 1000)) : 0;
+  const drones = tracks.filter((track) => track.role === "Drone" && track.seen + age <= 180);
+  const military = tracks
+    .filter((track) => track.role !== "Drone" && !track.ground && track.seen + age <= 20)
+    .slice(0, 24);
+  const shown = [...drones, ...military];
+  const points = shown.map((track) => ({
+    id: track.hex,
+    lat: track.lat,
+    lon: track.lon,
+    label: `${track.callsign} · ${track.role}`,
+    hot: track.role === "Drone" || track.emergency,
+    heading: track.track,
+  }));
+
+  return (
+    <section className="flex flex-col gap-3">
+      <div className="h-80 overflow-hidden rounded-lg border border-border">
+        <AirMap className="h-full" points={points} selected={selected} onSelect={onSelect} />
+      </div>
+      <div>
+        <h2 className="text-base font-semibold">Drones</h2>
+        <ul className="mt-2 flex flex-col gap-2">
+          {drones.map((track) => (
+            <FreshRow key={track.hex} track={track} age={age} active={track.hex === selected} onOpen={() => onSelect(track.hex)} />
+          ))}
+          {!loading && drones.length === 0 && (
+            <li className="text-sm text-muted">No drone is broadcasting right now.</li>
+          )}
+        </ul>
+      </div>
+      <div>
+        <h2 className="text-base font-semibold">Most recent military</h2>
+        <ul className="mt-2 flex flex-col gap-2">
+          {military.map((track) => (
+            <FreshRow key={track.hex} track={track} age={age} active={track.hex === selected} onOpen={() => onSelect(track.hex)} />
+          ))}
+          {!loading && military.length === 0 && (
+            <li className="text-sm text-muted">No military track has been heard in the last 20 seconds.</li>
+          )}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+function FreshRow({
+  track,
+  age,
+  active,
+  onOpen,
+}: {
+  track: Track;
+  age: number;
+  active: boolean;
+  onOpen: () => void;
+}) {
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onOpen}
+        className={`w-full rounded-lg border px-3 py-3 text-left ${active ? "border-primary" : "border-border"} bg-surface`}
+      >
+        <span className="flex items-baseline justify-between gap-3">
+          <span className="font-mono text-sm">{track.callsign}</span>
+          <span className="font-mono text-sm text-primary">{formatAlt(track)}</span>
+        </span>
+        <span className="mt-1 block text-sm text-muted">
+          {track.role} · {track.type !== "—" ? track.type : track.desc || "type unknown"} · {track.theater}
+        </span>
+        <span className="mt-1 block text-sm text-muted">
+          {formatSpeed(track.gs)} · heard {track.seen + age}s{track.squawk ? ` · sq ${track.squawk}` : ""}
+        </span>
+      </button>
+    </li>
   );
 }
 
@@ -577,242 +673,6 @@ function TrackRow({
       >
         <Bookmark className="mx-auto size-4" aria-hidden />
       </button>
-    </div>
-  );
-}
-
-function OverheadBoard({
-  place,
-  craft,
-  note,
-  updated,
-  loading,
-  now,
-}: {
-  place: PlaceHit;
-  craft: Overhead[];
-  note: string;
-  updated: string;
-  loading: boolean;
-  now: number;
-}) {
-  const [picked, setPicked] = useState<string | null>(null);
-  const age = updated ? Math.max(0, Math.round((now - Date.parse(updated)) / 1000)) : 0;
-  const points: MapPoint[] = craft.map((item) => ({
-    id: item.hex,
-    lat: item.lat,
-    lon: item.lon,
-    label: `${item.callsign} · ${item.type || "unknown"}`,
-    hot: !item.ground || item.emergency,
-  }));
-
-  return (
-    <section className="flex flex-col gap-3">
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-base font-semibold">Overhead</h2>
-        <p className="font-mono text-xs text-primary">{loading && !updated ? "linking" : `live ${age}s`}</p>
-      </div>
-      <p className="text-sm text-muted">
-        {place.label} · {note || "Reading aircraft that are broadcasting."}
-      </p>
-      <div className="h-72 overflow-hidden rounded-lg border border-border">
-        <AirMap
-          className="h-full"
-          points={points}
-          selected={picked}
-          onSelect={setPicked}
-          center={[place.lat, place.lon]}
-          zoom={9}
-        />
-      </div>
-      <ul className="flex flex-col gap-2">
-        {craft.slice(0, 8).map((item) => (
-          <li key={item.hex || item.callsign}>
-            <button
-              type="button"
-              onClick={() => setPicked(item.hex)}
-              className={`w-full rounded-lg border px-3 py-3 text-left ${picked === item.hex ? "border-primary" : "border-border"} bg-surface`}
-            >
-              <span className="flex items-baseline justify-between gap-3">
-                <span className="font-mono text-sm">{item.callsign}</span>
-                <span className="font-mono text-sm text-primary">
-                  {item.bearing != null ? `${cardinal(item.bearing)} ` : ""}
-                  {formatMiles(item.distNm)}
-                </span>
-              </span>
-              <span className="mt-1 block text-sm text-muted">
-                {item.type || "type unknown"}
-                {item.emergency ? " · squawk alert" : ""}
-              </span>
-              <span className="mt-1 block text-sm text-muted">{overheadFacts(item, item.seen + age)}</span>
-            </button>
-          </li>
-        ))}
-        {!loading && craft.length === 0 && <li className="text-sm text-muted">Nothing is broadcasting inside 46 miles.</li>}
-      </ul>
-    </section>
-  );
-}
-
-function DeskHome({
-  airborne,
-  tankers,
-  isr,
-  priority,
-  pictureError,
-  pictureLoading,
-  sources,
-  updated,
-  wireItems,
-  nemicoNote,
-  onOpenAir,
-  onOpenWire,
-  onOpenLevel,
-  onOpenLocal,
-  placeLabel,
-  placeAlerts,
-  placeOverhead,
-  sky,
-  skyNote,
-  skyUpdated,
-  skyLoading,
-  now,
-  place,
-  defconLevel,
-  defconName,
-  onSelect,
-}: {
-  airborne: number;
-  tankers: number;
-  isr: number;
-  priority: Track[];
-  pictureError: boolean;
-  pictureLoading: boolean;
-  sources?: { lol: { ok: boolean; detail: string }; fi: { ok: boolean; detail: string } };
-  updated?: string;
-  wireItems: Array<{ id: string; title: string; source: string }>;
-  nemicoNote?: string;
-  onOpenAir: () => void;
-  onOpenWire: () => void;
-  onOpenLevel: () => void;
-  onOpenLocal: () => void;
-  placeLabel: string;
-  placeAlerts: number | null;
-  placeOverhead: number | null;
-  sky: Overhead[];
-  skyNote: string;
-  skyUpdated: string;
-  skyLoading: boolean;
-  now: number;
-  place: PlaceHit;
-  defconLevel: number | null;
-  defconName: string;
-  onSelect: (hex: string) => void;
-}) {
-  return (
-    <div className="flex flex-col gap-4">
-      <OverheadBoard
-        place={place}
-        craft={sky}
-        note={skyNote}
-        updated={skyUpdated}
-        loading={skyLoading}
-        now={now}
-      />
-      <button type="button" onClick={onOpenLevel} className="rounded-lg bg-surface px-3 py-3 text-left">
-        <p className="font-mono text-xs text-muted">DEFCON LEVEL · OSINT ESTIMATE</p>
-        <p className="mt-1 font-mono text-2xl">
-          {defconLevel ?? "—"}
-          {defconName ? <span className="ml-2 text-base text-primary">{defconName}</span> : null}
-        </p>
-        <p className="mt-1 text-sm text-muted">Not an official U.S. posture. Tap for commands, sources, and feeds.</p>
-      </button>
-      <button type="button" onClick={onOpenLocal} className="rounded-lg bg-surface px-3 py-3 text-left">
-        <p className="font-mono text-xs text-muted">LOCAL WATCH</p>
-        <p className="mt-1 text-base font-semibold">{placeLabel}</p>
-        <p className="mt-1 text-sm text-muted">
-          {placeAlerts == null ? "Reading the point…" : `${placeAlerts} weather alerts · ${placeOverhead ?? 0} overhead`}
-        </p>
-      </button>
-      <div className="grid grid-cols-3 gap-2">
-        <Stat label="Airborne" value={pictureLoading ? "…" : String(airborne)} />
-        <Stat label="Tankers" value={pictureLoading ? "…" : String(tankers)} />
-        <Stat label="ISR" value={pictureLoading ? "…" : String(isr)} />
-      </div>
-      <p className="font-mono text-xs text-muted">
-        adsb.lol {sources?.lol.ok ? sources.lol.detail : sources?.lol.detail || "…"} · adsb.fi{" "}
-        {sources?.fi.ok ? sources.fi.detail : sources?.fi.detail || "…"}
-        {updated ? ` · ${ageLabel(updated)}` : ""}
-      </p>
-      {pictureError && <p className="text-sm text-muted">Live air is unavailable. The desk will keep trying.</p>}
-
-      <section>
-        <div className="mb-2 flex items-center justify-between">
-          <h2 className="text-base font-semibold">Priority tracks</h2>
-          <button type="button" onClick={onOpenAir} className="h-11 text-sm text-primary">
-            Full picture
-          </button>
-        </div>
-        <ul className="flex flex-col gap-2">
-          {priority.map((track) => (
-            <li key={track.hex}>
-              <button
-                type="button"
-                onClick={() => onSelect(track.hex)}
-                className="flex min-h-11 w-full items-center justify-between rounded-lg bg-surface px-3 py-3 text-left"
-              >
-                <span>
-                  <span className="font-mono">{track.callsign}</span>
-                  <span className="mt-1 block text-sm text-muted">
-                    {track.role} · {track.type} · {track.theater}
-                  </span>
-                </span>
-                <span className="font-mono text-sm text-primary">{formatAlt(track)}</span>
-              </button>
-            </li>
-          ))}
-          {priority.length === 0 && !pictureLoading && (
-            <li className="text-sm text-muted">No command, bomber, ISR, or tanker tracks are up right now.</li>
-          )}
-        </ul>
-      </section>
-
-      <section>
-        <div className="mb-2 flex items-center justify-between">
-          <h2 className="text-base font-semibold">Wire</h2>
-          <button type="button" onClick={onOpenWire} className="h-11 text-sm text-primary">
-            All headlines
-          </button>
-        </div>
-        <p className="mb-2 text-sm text-muted">{nemicoNote}</p>
-        <ul className="flex flex-col gap-2">
-          {wireItems.map((item) => (
-            <li key={item.id} className="rounded-lg border border-border px-3 py-3">
-              <p className="font-mono text-xs text-muted">{item.source}</p>
-              <p className="mt-1 text-sm leading-snug">{item.title}</p>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section className="rounded-lg border border-border p-4">
-        <h2 className="text-base font-semibold">What this picture misses</h2>
-        <ul className="mt-2 flex flex-col gap-2 text-sm leading-relaxed text-muted">
-          <li>Crews turn ADS-B off for sensitive flights. Fighters and strike packages are usually dark.</li>
-          <li>You only see tracks a volunteer receiver heard. Oceans and remote areas drop out.</li>
-          <li>MLAT needs several stations. A missing dot is not proof the aircraft is absent.</li>
-          <li>This is not an official or complete operational picture.</li>
-        </ul>
-      </section>
-    </div>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-lg bg-surface px-3 py-3">
-      <p className="font-mono text-xs text-muted">{label}</p>
-      <p className="mt-1 font-mono text-2xl text-fg">{value}</p>
     </div>
   );
 }

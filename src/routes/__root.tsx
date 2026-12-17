@@ -13,7 +13,7 @@ export const Route = createRootRoute({
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
       { title: APP_NAME },
-      { name: "description", content: "Phone desk for live military ADS-B and an open intel wire." },
+      { name: "description", content: "Local watch for weather, overhead aircraft, and headlines around a saved point." },
       { name: "theme-color", content: "#101410" },
     ],
     links: [

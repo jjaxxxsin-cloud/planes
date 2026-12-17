@@ -1,4 +1,5 @@
 export type Role =
+  | "Drone"
   | "Command"
   | "Bomber"
   | "ISR"
@@ -38,7 +39,7 @@ export type SourceHealth = { ok: boolean; detail: string };
 export type Picture = {
   updated: string;
   aircraft: Track[];
-  sources: { lol: SourceHealth; fi: SourceHealth };
+  sources: Array<SourceHealth & { id: string }>;
 };
 
 export type WireItem = {
@@ -143,6 +144,26 @@ export type PlaceBrief = {
   stories: PlaceStory[];
 };
 
+export type RadarSite = {
+  id: string;
+  name: string;
+  kind: "WSR-88D" | "TDWR";
+  lat: number;
+  lon: number;
+  distNm: number;
+  low: boolean;
+  full: boolean;
+  mode: string;
+  heard: string;
+};
+
+export type RadarBrief = {
+  updated: string;
+  ok: boolean;
+  note: string;
+  sites: RadarSite[];
+};
+
 const EXACT: Record<string, Role> = {
   B52: "Bomber",
   B52H: "Bomber",
@@ -159,7 +180,13 @@ const EXACT: Record<string, Role> = {
   P3C: "ISR",
   U2: "ISR",
   U2S: "ISR",
-  RQ4: "ISR",
+  RQ4: "Drone",
+  Q4: "Drone",
+  Q9: "Drone",
+  MQ9: "Drone",
+  MQ1: "Drone",
+  HRON: "Drone",
+  REAP: "Drone",
   E8: "ISR",
   E8C: "ISR",
   E3: "AEW",
@@ -217,9 +244,10 @@ const EXACT: Record<string, Role> = {
 };
 
 const PREFIX: [string, Role][] = [
+  ["RQ4", "Drone"],
+  ["MQ9", "Drone"],
   ["R135", "ISR"],
   ["RC13", "ISR"],
-  ["RQ4", "ISR"],
   ["K35", "Tanker"],
   ["KC35", "Tanker"],
   ["KC46", "Tanker"],
@@ -247,6 +275,7 @@ const PREFIX: [string, Role][] = [
 ];
 
 const RANK: Role[] = [
+  "Drone",
   "Command",
   "Bomber",
   "ISR",
@@ -264,6 +293,11 @@ export function roleOf(type: string, desc: string): Role {
   const code = (type || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (EXACT[code]) return EXACT[code];
   const text = `${code} ${desc}`.toUpperCase();
+  if (
+    /DRONE|UAV|\bREAPER\b|GLOBAL HAWK|GRAY EAGLE|\bHERON\b|BAYRAKTAR|TRITON|PREDATOR|WING LOONG|PHOENIX/.test(text)
+  ) {
+    return "Drone";
+  }
   if (text.includes("STRATOFORTRESS") || text.includes("LANCER") || text.includes("SPIRIT")) return "Bomber";
   if (text.includes("TANKER") || text.includes("STRATOTANKER") || text.includes("EXTENDER") || text.includes("PEGASUS"))
     return "Tanker";

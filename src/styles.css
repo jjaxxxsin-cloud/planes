@@ -38,8 +38,10 @@
   z-index: 0;
   isolation: isolate;
   overflow: hidden;
+  background: #181e1b;
 }
 
+.lantern-map.leaflet-container,
 .lantern-map .leaflet-container {
   height: 100%;
   width: 100%;
@@ -47,19 +49,10 @@
   font-family: inherit;
 }
 
-.lantern-map .leaflet-pane,
-.lantern-map .leaflet-top,
-.lantern-map .leaflet-bottom {
-  z-index: 1;
-}
-
-.lantern-map .leaflet-overlay-pane {
-  z-index: 2;
-}
-
-.lantern-map .leaflet-tooltip-pane,
-.lantern-map .leaflet-control {
-  z-index: 3;
+.leaflet-container img,
+.leaflet-container .leaflet-tile {
+  max-width: none !important;
+  max-height: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

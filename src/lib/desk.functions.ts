@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { roleOf, theaterOf, type DefconBrief, type DefconCommand, type Overhead, type Picture, type PlaceAlert, type PlaceBrief, type PlaceForecast, type PlaceHit, type PlaceStory, type SourceHealth, type Track, type Wire, type WireItem } from "./air-types";
+import { roleOf, theaterOf, type DefconBrief, type DefconCommand, type Overhead, type Picture, type PlaceAlert, type PlaceBrief, type PlaceForecast, type PlaceHit, type PlaceStory, type RadarBrief, type RadarSite, type SourceHealth, type Track, type Wire, type WireItem } from "./air-types";
 
 type RawAc = {
   hex?: string;
@@ -93,11 +93,15 @@ const COMMAND_NAMES: Record<string, string> = {
 
 const CODENAMES = ["", "COCKED PISTOL", "FAST PACE", "ROUND HOUSE", "DOUBLE TAKE", "FADE OUT"];
 
-let pictureCache: { at: number; data: Picture } | null = null;
 let wireCache: { at: number; data: Wire } | null = null;
 let defconCache: { at: number; data: DefconBrief } | null = null;
 
-const PICTURE_TTL = 15_000;
+const MIL_FEEDS: Array<{ id: string; url: string }> = [
+  { id: "adsb.lol", url: "https://api.adsb.lol/v2/mil" },
+  { id: "adsb.fi", url: "https://opendata.adsb.fi/api/v2/mil" },
+  { id: "airplanes.live", url: "https://api.airplanes.live/v2/mil" },
+  { id: "adsb.one", url: "https://api.adsb.one/v2/mil" },
+];
 const WIRE_TTL = 10 * 60_000;
 
 async function pullJson(
@@ -110,7 +114,9 @@ async function pullJson(
     const body = (await res.json()) as { ac?: RawAc[] };
     return { ok: true, ac: Array.isArray(body.ac) ? body.ac : [] };
   } catch (err) {
-    return { ok: false, detail: err instanceof Error ? err.message : "unreachable" };
+    const message = err instanceof Error ? err.message : "unreachable";
+    const timedOut = err instanceof Error && (err.name === "TimeoutError" || /aborted|timeout/i.test(message));
+    return { ok: false, detail: timedOut ? "timeout" : message };
   }
 }
 
@@ -163,42 +169,60 @@ function health(result: { ok: boolean; detail?: string }, count: number): Source
   return { ok: true, detail: `${count} heard` };
 }
 
+let pictureInflight: Promise<Picture> | null = null;
+
 async function loadPicture(): Promise<Picture> {
-  if (pictureCache && Date.now() - pictureCache.at < PICTURE_TTL) return pictureCache.data;
+  if (pictureInflight) return pictureInflight;
+  pictureInflight = fetchPicture().finally(() => {
+    pictureInflight = null;
+  });
+  return pictureInflight;
+}
 
-  const [lol, fi] = await Promise.all([
-    pullJson("https://api.adsb.lol/v2/mil"),
-    pullJson("https://opendata.adsb.fi/api/v2/mil"),
-  ]);
+async function fetchPicture(): Promise<Picture> {
+  const results = await Promise.all(
+    MIL_FEEDS.map(async (feed) => {
+      const pulled = await pullJson(feed.url, 1200);
+      return { id: feed.id, pulled };
+    }),
+  );
 
-  const descByHex = new Map<string, string>();
-  if (fi.ok) {
-    for (const ac of fi.ac) {
-      if (ac.hex && ac.desc) descByHex.set(ac.hex.toLowerCase(), ac.desc);
+  const best = new Map<string, RawAc>();
+  for (const result of results) {
+    if (!result.pulled.ok) continue;
+    for (const raw of result.pulled.ac) {
+      const hex = raw.hex?.toLowerCase();
+      if (!hex || typeof raw.lat !== "number" || typeof raw.lon !== "number") continue;
+      const prev = best.get(hex);
+      const seen = typeof raw.seen === "number" ? raw.seen : 9_999;
+      const prevSeen = prev && typeof prev.seen === "number" ? prev.seen : 9_999;
+      if (!prev || seen < prevSeen) {
+        best.set(hex, { ...raw, hex, desc: raw.desc || prev?.desc });
+      } else if (!prev.desc && raw.desc) {
+        prev.desc = raw.desc;
+      }
     }
   }
 
-  const primary = lol.ok ? lol.ac : fi.ok ? fi.ac : [];
-  const seen = new Set<string>();
   const aircraft: Track[] = [];
-  for (const raw of primary) {
-    const hex = raw.hex?.toLowerCase();
-    if (!hex || seen.has(hex)) continue;
-    const track = toTrack(raw, raw.desc || descByHex.get(hex) || "");
+  for (const raw of best.values()) {
+    const track = toTrack(raw, raw.desc || "");
     if (!track) continue;
-    seen.add(hex);
     aircraft.push(track);
   }
+  aircraft.sort((a, b) => a.seen - b.seen || a.callsign.localeCompare(b.callsign));
 
   const data: Picture = {
     updated: new Date().toISOString(),
     aircraft,
-    sources: {
-      lol: health(lol.ok ? { ok: true } : { ok: false, detail: lol.detail }, lol.ok ? lol.ac.length : 0),
-      fi: health(fi.ok ? { ok: true } : { ok: false, detail: fi.detail }, fi.ok ? fi.ac.length : 0),
-    },
+    sources: results.map((result) => ({
+      id: result.id,
+      ...health(
+        result.pulled.ok ? { ok: true } : { ok: false, detail: result.pulled.detail },
+        result.pulled.ok ? result.pulled.ac.length : 0,
+      ),
+    })),
   };
-  pictureCache = { at: Date.now(), data };
   return data;
 }
 
@@ -352,7 +376,7 @@ async function loadWire(): Promise<Wire> {
   return data;
 }
 
-export const getPicture = createServerFn({ method: "GET" }).handler(async () => loadPicture());
+export const getPicture = createServerFn({ method: "POST" }).handler(async () => loadPicture());
 
 export const getWire = createServerFn({ method: "GET" }).handler(async () => loadWire());
 
@@ -670,6 +694,115 @@ export const refreshPlace = createServerFn({ method: "POST" })
     skyCache.delete(`${data.lat.toFixed(2)},${data.lon.toFixed(2)}`);
     return loadPlace(data.lat, data.lon);
   });
+
+type RawStation = {
+  id: string;
+  name: string;
+  kind: "WSR-88D" | "TDWR";
+  lat: number;
+  lon: number;
+  mode: string;
+  heardAt: string;
+};
+
+let radarStations: { at: number; rows: RawStation[] } | null = null;
+
+function scanAge(iso: string): string {
+  const then = Date.parse(iso);
+  if (!Number.isFinite(then)) return "";
+  const min = Math.max(0, Math.round((Date.now() - then) / 60_000));
+  if (min < 2) return "scan just in";
+  if (min < 90) return `scan ${min} min ago`;
+  return `scan ${Math.round(min / 60)} hr ago`;
+}
+
+async function loadStations(): Promise<RawStation[]> {
+  if (radarStations && Date.now() - radarStations.at < 20 * 60_000) return radarStations.rows;
+  const res = await fetch("https://api.weather.gov/radar/stations", {
+    signal: AbortSignal.timeout(12_000),
+    headers: {
+      accept: "application/geo+json",
+      "user-agent": "LanternDesk/1.0 (public OSINT reader)",
+    },
+  });
+  if (res.status < 200 || res.status >= 300) throw new Error(String(res.status));
+  const pack = (await res.json()) as {
+    features?: Array<{ geometry?: { coordinates?: number[] }; properties?: Record<string, unknown> }>;
+  };
+  const rows: RawStation[] = [];
+  for (const feature of pack.features ?? []) {
+    const props = feature.properties ?? {};
+    const kind = props.stationType;
+    if (kind !== "WSR-88D" && kind !== "TDWR") continue;
+    const coords = feature.geometry?.coordinates;
+    if (!coords || coords.length < 2) continue;
+    const rda = asRecord(asRecord(props.rda).properties);
+    const latency = asRecord(props.latency);
+    const id = typeof props.id === "string" ? props.id : "";
+    const name = typeof props.name === "string" ? props.name : id;
+    if (!id || !Number.isFinite(coords[0]) || !Number.isFinite(coords[1])) continue;
+    rows.push({
+      id,
+      name,
+      kind,
+      lon: coords[0],
+      lat: coords[1],
+      mode: typeof rda.mode === "string" ? rda.mode : "",
+      heardAt: typeof latency.levelTwoLastReceivedTime === "string" ? latency.levelTwoLastReceivedTime : "",
+    });
+  }
+  radarStations = { at: Date.now(), rows };
+  return rows;
+}
+
+async function loadRadar(lat: number, lon: number): Promise<RadarBrief> {
+  const empty: RadarBrief = {
+    updated: new Date().toISOString(),
+    ok: false,
+    note: "Radar sites did not load.",
+    sites: [],
+  };
+  let rows: RawStation[] = [];
+  try {
+    rows = await loadStations();
+  } catch {
+    return empty;
+  }
+  const sites: RadarSite[] = rows
+    .map((row) => {
+      const distNm = milesBetween(lat, lon, row.lat, row.lon);
+      const fullNm = row.kind === "TDWR" ? 48 : 248;
+      const lowNm = row.kind === "TDWR" ? 30 : 124;
+      return {
+        id: row.id,
+        name: row.name,
+        kind: row.kind,
+        lat: row.lat,
+        lon: row.lon,
+        distNm: Math.round(distNm * 10) / 10,
+        low: distNm <= lowNm,
+        full: distNm <= fullNm,
+        mode: row.mode || "status unknown",
+        heard: scanAge(row.heardAt),
+      };
+    })
+    .filter((site) => site.distNm <= (site.kind === "TDWR" ? 80 : 290))
+    .sort((a, b) => a.distNm - b.distNm)
+    .slice(0, 6);
+
+  const cover = sites.filter((site) => site.full);
+  const nearest = cover[0] ?? sites[0];
+  const note = !nearest
+    ? "No weather radar is published near this point."
+    : cover.length
+      ? `${cover.length} radars reach this point. Closest is ${nearest.name} (${nearest.id}). ${nearest.low ? "The low beam still sees storms near the ground here." : "Only the higher beam clears this point, so low storms can hide."}`
+      : `Nothing reaches this point. Nearest dish is ${nearest.name} (${nearest.id}).`;
+  return { updated: new Date().toISOString(), ok: sites.length > 0, note, sites };
+}
+
+export const getRadar = createServerFn({ method: "GET" })
+  .validator((input: unknown) => placePoint(input))
+  .handler(async ({ data }) => loadRadar(data.lat, data.lon));
 
 export const searchPlaces = createServerFn({ method: "GET" })
   .validator((input: unknown) => {

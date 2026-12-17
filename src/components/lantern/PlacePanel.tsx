@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
-import type { Overhead, PlaceBrief, PlaceHit } from "@/lib/air-types";
+import type { Overhead, PlaceBrief, PlaceHit, RadarBrief } from "@/lib/air-types";
 import { cardinal, formatMiles, overheadFacts } from "@/lib/air-types";
 import { searchPlaces } from "@/lib/desk.functions";
+import { AirMap, type MapRing } from "./AirMap";
 
 const QUICK: PlaceHit[] = [
   { label: "Ocala, FL", lat: 29.187, lon: -82.14 },
@@ -20,6 +21,10 @@ export function PlacePanel({
   liveNote,
   liveUpdated,
   now,
+  lat,
+  lon,
+  radar,
+  radarLoading,
 }: {
   label: string;
   brief?: PlaceBrief;
@@ -31,11 +36,32 @@ export function PlacePanel({
   liveNote?: string;
   liveUpdated?: string;
   now: number;
+  lat: number;
+  lon: number;
+  radar?: RadarBrief;
+  radarLoading: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<PlaceHit[]>([]);
   const [busy, setBusy] = useState(false);
   const [gpsNote, setGpsNote] = useState("");
+  const [picked, setPicked] = useState<string | null>(null);
+  const [showRadar, setShowRadar] = useState(true);
+  const craft = live ?? brief?.overhead ?? [];
+  const covering = (radar?.sites ?? []).filter((site) => site.full).slice(0, 3);
+  const rings: MapRing[] = showRadar
+    ? covering.flatMap((site) => {
+        const fullM = (site.kind === "TDWR" ? 48 : 248) * 1852;
+        const lowM = (site.kind === "TDWR" ? 30 : 124) * 1852;
+        const drawn: MapRing[] = [
+          { id: `${site.id}-full`, lat: site.lat, lon: site.lon, radiusM: fullM, label: `${site.id} full sweep`, strong: false },
+        ];
+        if (site.low) {
+          drawn.push({ id: `${site.id}-low`, lat: site.lat, lon: site.lon, radiusM: lowM, label: `${site.id} low beam`, strong: true });
+        }
+        return drawn;
+      })
+    : [];
 
   async function find() {
     const q = query.trim();
@@ -142,6 +168,64 @@ export function PlacePanel({
         </ul>
       )}
 
+      <div className="h-96 overflow-hidden rounded-lg border border-border">
+        <AirMap
+          className="h-full"
+          points={craft.map((item) => ({
+            id: item.hex,
+            lat: item.lat,
+            lon: item.lon,
+            label: `${item.callsign} · ${item.type || "unknown"}`,
+            hot: !item.ground || item.emergency,
+            heading: item.track,
+          }))}
+          selected={picked}
+          onSelect={setPicked}
+          center={[lat, lon]}
+          radar={showRadar}
+          rings={rings}
+          sites={showRadar ? covering.map((site) => ({ id: site.id, lat: site.lat, lon: site.lon, label: `${site.id} ${site.name}` })) : []}
+        />
+      </div>
+
+      <section>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-base font-semibold">Radar coverage</h2>
+          <button
+            type="button"
+            onClick={() => setShowRadar((on) => !on)}
+            className={`h-11 rounded-lg px-3 text-sm font-semibold ${showRadar ? "bg-primary text-bg" : "border border-border"}`}
+          >
+            {showRadar ? "On map" : "Show"}
+          </button>
+        </div>
+        <p className="mt-2 text-sm leading-relaxed text-muted">
+          {radarLoading && !radar
+            ? "Reading nearby NEXRAD sites…"
+            : radar?.note || "Weather radar sites did not load."}{" "}
+          Color on the map is live base reflectivity. A ring is reach, not a promise every cloud is seen.
+        </p>
+        <ul className="mt-2 flex flex-col gap-2">
+          {(radar?.sites ?? []).map((site) => (
+            <li key={site.id} className="rounded-lg bg-surface px-3 py-3">
+              <span className="flex items-baseline justify-between gap-3">
+                <span className="font-mono text-sm">
+                  {site.id} · {site.name}
+                </span>
+                <span className="font-mono text-sm text-primary">{formatMiles(site.distNm)}</span>
+              </span>
+              <span className="mt-1 block text-sm text-muted">
+                {site.kind === "TDWR" ? "Airport radar" : "Weather radar"}
+                {" · "}
+                {site.full ? (site.low ? "low beam covers this point" : "high beam only") : "does not reach this point"}
+                {site.mode ? ` · ${site.mode}` : ""}
+                {site.heard ? ` · ${site.heard}` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
       <section>
         <h2 className="text-base font-semibold">Weather</h2>
         {loading && !brief && <p className="mt-2 text-sm text-muted">Reading the forecast…</p>}
@@ -177,22 +261,28 @@ export function PlacePanel({
           <p className="font-mono text-xs text-muted">{liveNote || brief?.overheadNote || ""}</p>
         </div>
         <ul className="flex flex-col gap-2">
-          {(live ?? brief?.overhead ?? []).map((craft) => {
+          {(live ?? brief?.overhead ?? []).map((item) => {
             const age = liveUpdated ? Math.max(0, Math.round((now - Date.parse(liveUpdated)) / 1000)) : 0;
             return (
-              <li key={craft.hex || craft.callsign} className="rounded-lg bg-surface px-3 py-3">
-                <span className="flex items-baseline justify-between gap-3">
-                  <span className="font-mono text-sm">{craft.callsign}</span>
-                  <span className="font-mono text-sm text-primary">
-                    {craft.bearing != null ? `${cardinal(craft.bearing)} ` : ""}
-                    {formatMiles(craft.distNm)}
+              <li key={item.hex || item.callsign}>
+                <button
+                  type="button"
+                  onClick={() => setPicked(item.hex)}
+                  className={`w-full rounded-lg px-3 py-3 text-left ${picked === item.hex ? "bg-surface-2 ring-1 ring-primary" : "bg-surface"}`}
+                >
+                  <span className="flex items-baseline justify-between gap-3">
+                    <span className="font-mono text-sm">{item.callsign}</span>
+                    <span className="font-mono text-sm text-primary">
+                      {item.bearing != null ? `${cardinal(item.bearing)} ` : ""}
+                      {formatMiles(item.distNm)}
+                    </span>
                   </span>
-                </span>
-                <span className="mt-1 block text-sm text-muted">
-                  {craft.type || "type unknown"}
-                  {craft.emergency ? " · squawk alert" : ""}
-                </span>
-                <span className="mt-1 block text-sm text-muted">{overheadFacts(craft, craft.seen + age)}</span>
+                  <span className="mt-1 block text-sm text-muted">
+                    {item.type || "type unknown"}
+                    {item.emergency ? " · squawk alert" : ""}
+                  </span>
+                  <span className="mt-1 block text-sm text-muted">{overheadFacts(item, item.seen + age)}</span>
+                </button>
               </li>
             );
           })}
