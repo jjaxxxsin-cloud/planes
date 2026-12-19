@@ -58,6 +58,23 @@ export type Wire = {
   items: WireItem[];
 };
 
+export type EarlyItem = {
+  id: string;
+  title: string;
+  source: string;
+  kind: "quake" | "weather" | "storm" | "fire" | "headline";
+  href: string;
+  time: string;
+  summary: string;
+};
+
+export type EarlyBrief = {
+  updated: string;
+  note: string;
+  items: EarlyItem[];
+  sources: Array<SourceHealth & { id: string }>;
+};
+
 export type DefconCommand = {
   code: string;
   name: string;

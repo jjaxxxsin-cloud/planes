@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { roleOf, theaterOf, type DefconBrief, type DefconCommand, type Overhead, type Picture, type PlaceAlert, type PlaceBrief, type PlaceForecast, type PlaceHit, type PlaceStory, type RadarBrief, type RadarSite, type SourceHealth, type Track, type Wire, type WireItem } from "./air-types";
+import { roleOf, theaterOf, type DefconBrief, type DefconCommand, type EarlyBrief, type EarlyItem, type Overhead, type Picture, type PlaceAlert, type PlaceBrief, type PlaceForecast, type PlaceHit, type PlaceStory, type RadarBrief, type RadarSite, type SourceHealth, type Track, type Wire, type WireItem } from "./air-types";
 
 type RawAc = {
   hex?: string;
@@ -451,6 +451,205 @@ export const refreshDefcon = createServerFn({ method: "POST" }).handler(async ()
   defconCache = null;
   return loadDefcon();
 });
+
+const earlyInflight = new Map<string, Promise<EarlyBrief>>();
+
+function hoursAgo(iso: string): number {
+  const then = Date.parse(iso);
+  if (!Number.isFinite(then)) return 999;
+  return (Date.now() - then) / 3_600_000;
+}
+
+async function loadEarly(lat: number, lon: number): Promise<EarlyBrief> {
+  const key = `${lat.toFixed(1)},${lon.toFixed(1)}`;
+  const pending = earlyInflight.get(key);
+  if (pending) return pending;
+  const job = fetchEarly(lat, lon).finally(() => earlyInflight.delete(key));
+  earlyInflight.set(key, job);
+  return job;
+}
+
+async function fetchEarly(lat: number, lon: number): Promise<EarlyBrief> {
+  const newsQuery = `when:1h (airstrike OR "missile" OR "shot down" OR tsunami OR earthquake OR explosion OR coup OR assassination OR "martial law" OR hostage OR hurricane)`;
+  const [quakes, alerts, nhc, gdacs, news, fires] = await Promise.all([
+    pullText("https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson").catch(() => ({ status: 0, text: "" })),
+    pullText("https://api.weather.gov/alerts/active?status=actual&urgency=Immediate").catch(() => ({ status: 0, text: "" })),
+    pullText("https://www.nhc.noaa.gov/index-at.xml").catch(() => ({ status: 0, text: "" })),
+    pullText("https://www.gdacs.org/xml/rss.xml").catch(() => ({ status: 0, text: "" })),
+    pullText(`https://news.google.com/rss/search?q=${encodeURIComponent(newsQuery)}&hl=en-US&gl=US&ceid=US:en`).catch(() => ({ status: 0, text: "" })),
+    pullText("https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=15").catch(() => ({ status: 0, text: "" })),
+  ]);
+
+  const items: EarlyItem[] = [];
+  const sources: EarlyBrief["sources"] = [];
+
+  const quakeOk = quakes.status >= 200 && quakes.status < 300;
+  sources.push({ id: "USGS", ok: quakeOk, detail: quakeOk ? "quakes" : `HTTP ${quakes.status || "down"}` });
+  if (quakeOk) {
+    try {
+      const pack = JSON.parse(quakes.text) as {
+        features?: Array<{ id?: string; geometry?: { coordinates?: number[] }; properties?: Record<string, unknown> }>;
+      };
+      const quakeItems: EarlyItem[] = [];
+      for (const feature of pack.features ?? []) {
+        const props = feature.properties ?? {};
+        const mag = typeof props.mag === "number" ? props.mag : 0;
+        const when = typeof props.time === "number" ? new Date(props.time).toISOString() : "";
+        if (!when || hoursAgo(when) > 12 || mag < 4.5) continue;
+        const place = typeof props.place === "string" ? props.place : "unknown place";
+        const coords = feature.geometry?.coordinates;
+        const near =
+          coords && coords.length >= 2 && milesBetween(lat, lon, coords[1], coords[0]) <= 220
+            ? "Near you · "
+            : "";
+        quakeItems.push({
+          id: `quake:${feature.id || when}`,
+          title: `${near}M${mag.toFixed(1)} ${place}`,
+          source: "USGS",
+          kind: "quake",
+          href: typeof props.url === "string" ? props.url : "https://earthquake.usgs.gov/earthquakes/map/",
+          time: when,
+          summary: "Seismic network. This posts before most headlines.",
+        });
+      }
+      quakeItems.sort((a, b) => Date.parse(b.time) - Date.parse(a.time));
+      items.push(...quakeItems.slice(0, 4));
+    } catch {
+      sources[sources.length - 1] = { id: "USGS", ok: false, detail: "unreadable" };
+    }
+  }
+
+  const alertOk = alerts.status >= 200 && alerts.status < 300;
+  sources.push({ id: "NWS", ok: alertOk, detail: alertOk ? "warnings" : `HTTP ${alerts.status || "down"}` });
+  if (alertOk) {
+    try {
+      const pack = JSON.parse(alerts.text) as { features?: Array<{ properties?: Record<string, unknown> }> };
+      const rows = (pack.features ?? [])
+        .map((feature) => feature.properties ?? {})
+        .filter((props) => props.severity === "Extreme" || props.severity === "Severe")
+        .sort((a, b) => Date.parse(String(b.sent ?? "")) - Date.parse(String(a.sent ?? "")));
+      for (const props of rows) {
+        const when = typeof props.sent === "string" ? props.sent : "";
+        if (!when || hoursAgo(when) > 6) continue;
+        const event = typeof props.event === "string" ? props.event : "Warning";
+        const area = typeof props.areaDesc === "string" ? props.areaDesc.split(";")[0].trim() : "";
+        const href = typeof props.web === "string" && props.web.startsWith("http")
+          ? props.web
+          : typeof props.id === "string" && props.id.startsWith("http")
+            ? props.id
+            : "https://www.weather.gov/";
+        items.push({
+          id: `nws:${typeof props.id === "string" ? props.id : event + when}`,
+          title: area ? `${event} · ${area}` : event,
+          source: "NWS",
+          kind: "weather",
+          href,
+          time: when,
+          summary: typeof props.headline === "string" ? props.headline.slice(0, 180) : "Immediate warning.",
+        });
+        if (items.filter((item) => item.kind === "weather").length >= 2) break;
+      }
+    } catch {
+      sources[sources.length - 1] = { id: "NWS", ok: false, detail: "unreadable" };
+    }
+  }
+
+  const nhcOk = nhc.status >= 200 && nhc.status < 300;
+  sources.push({ id: "NHC", ok: nhcOk, detail: nhcOk ? "cyclones" : `HTTP ${nhc.status || "down"}` });
+  if (nhcOk) {
+    for (const item of parseRss(nhc.text, "NHC", 6)) {
+      if (/season runs|no tropical|no active|there are no|outlook|graphical/i.test(`${item.title} ${item.summary}`)) continue;
+      if (!/advisory|hurricane|tropical storm|depression/i.test(`${item.title} ${item.summary}`)) continue;
+      items.push({
+        id: `nhc:${item.href}`,
+        title: item.title,
+        source: "NHC",
+        kind: "storm",
+        href: item.href,
+        time: item.time || new Date().toISOString(),
+        summary: item.summary || "Hurricane center bulletin.",
+      });
+    }
+  }
+
+  const gdacsOk = gdacs.status >= 200 && gdacs.status < 300;
+  sources.push({ id: "GDACS", ok: gdacsOk, detail: gdacsOk ? "disasters" : `HTTP ${gdacs.status || "down"}` });
+  if (gdacsOk) {
+    for (const item of parseRss(gdacs.text, "GDACS", 4)) {
+      if (item.time && hoursAgo(item.time) > 24) continue;
+      items.push({
+        id: `gdacs:${item.href}`,
+        title: item.title,
+        source: "GDACS",
+        kind: "storm",
+        href: item.href,
+        time: item.time || new Date().toISOString(),
+        summary: item.summary || "Disaster alert, published ahead of most wires.",
+      });
+    }
+  }
+
+  const newsOk = news.status >= 200 && news.status < 300;
+  sources.push({ id: "News", ok: newsOk, detail: newsOk ? "last hour" : `HTTP ${news.status || "down"}` });
+  if (newsOk) {
+    for (const item of parseRss(news.text, "Google News", 8)) {
+      if (/google news|when:1h/i.test(item.title)) continue;
+      if (item.time && hoursAgo(item.time) > 3) continue;
+      items.push({
+        id: `news:${item.href}`,
+        title: item.title,
+        source: "Google News",
+        kind: "headline",
+        href: item.href,
+        time: item.time || new Date().toISOString(),
+        summary: "Headline from the last hour. Sensors above this are earlier.",
+      });
+    }
+  }
+
+  const fireOk = fires.status >= 200 && fires.status < 300;
+  sources.push({ id: "EONET", ok: fireOk, detail: fireOk ? "fires" : `HTTP ${fires.status || "down"}` });
+  if (fireOk) {
+    try {
+      const pack = JSON.parse(fires.text) as {
+        events?: Array<{ title?: string; link?: string; categories?: Array<{ title?: string }>; geometry?: Array<{ date?: string }> }>;
+      };
+      for (const event of pack.events ?? []) {
+        const when = event.geometry?.[event.geometry.length - 1]?.date || "";
+        if (!when || hoursAgo(when) > 24) continue;
+        const kindName = event.categories?.[0]?.title || "Event";
+        items.push({
+          id: `eonet:${event.link || event.title}`,
+          title: event.title || kindName,
+          source: "NASA EONET",
+          kind: "fire",
+          href: event.link || "https://eonet.gsfc.nasa.gov/",
+          time: when,
+          summary: `${kindName}. Satellite detection, not a newsroom.`,
+        });
+        if (items.filter((item) => item.kind === "fire").length >= 3) break;
+      }
+    } catch {
+      sources[sources.length - 1] = { id: "EONET", ok: false, detail: "unreadable" };
+    }
+  }
+
+  items.sort((a, b) => Date.parse(b.time) - Date.parse(a.time));
+  const fresh = items.slice(0, 16);
+  const live = sources.filter((source) => source.ok).map((source) => source.id);
+  return {
+    updated: new Date().toISOString(),
+    note: live.length
+      ? `Checked ${live.join(", ")}. Quakes, warnings, and cyclone bulletins land before headlines.`
+      : "Early feeds did not answer. They will be tried again.",
+    items: fresh,
+    sources,
+  };
+}
+
+export const getEarly = createServerFn({ method: "POST" })
+  .validator((input: unknown) => placePoint(input))
+  .handler(async ({ data }) => loadEarly(data.lat, data.lon));
 
 const OCALA = { lat: 29.187, lon: -82.14 };
 const placeCache = new Map<string, { at: number; data: PlaceBrief }>();

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bookmark, Gauge, MapPin, Plane, Radio, RefreshCw, Search } from "lucide-react";
-import { formatAlt, formatSpeed, roleRank, ROLES, type PlaceHit, type Role, type Track } from "@/lib/air-types";
-import { getDefcon, getOverhead, getPicture, getPlace, getRadar, getWire, refreshDefcon, refreshPlace, refreshWire } from "@/lib/desk.functions";
+import { formatAlt, formatSpeed, roleRank, ROLES, type EarlyItem, type PlaceHit, type Role, type Track } from "@/lib/air-types";
+import { getDefcon, getEarly, getOverhead, getPicture, getPlace, getRadar, getWire, refreshDefcon, refreshPlace, refreshWire } from "@/lib/desk.functions";
 import { AirMap } from "./AirMap";
 import { LevelPanel } from "./LevelPanel";
 import { PlacePanel } from "./PlacePanel";
@@ -92,6 +92,11 @@ export function DeskApp() {
     refetchInterval: 10 * 60_000,
   });
 
+  const early = useQuery({
+    queryKey: ["early", place.lat, place.lon],
+    queryFn: () => getEarly({ data: { lat: place.lat, lon: place.lon } }),
+  });
+
   const defcon = useQuery({
     queryKey: ["defcon"],
     queryFn: () => getDefcon(),
@@ -126,6 +131,16 @@ export function DeskApp() {
     const id = window.setInterval(pull, 2_000);
     return () => window.clearInterval(id);
   }, [client]);
+
+  useEffect(() => {
+    const pull = () => {
+      void getEarly({ data: { lat: place.lat, lon: place.lon } }).then((data) => {
+        client.setQueryData(["early", place.lat, place.lon], data);
+      });
+    };
+    const id = window.setInterval(pull, 30_000);
+    return () => window.clearInterval(id);
+  }, [client, place.lat, place.lon]);
 
   useEffect(() => {
     if (tab !== "local") return;
@@ -242,7 +257,9 @@ export function DeskApp() {
 
       <main className="flex-1 px-4 pb-28 pt-4">
         {tab === "desk" && (
-          <MilBoard
+          <>
+            <EarlyStrip items={(early.data?.items ?? []).slice(0, 4)} now={now} note={early.data?.note} />
+            <MilBoard
             tracks={aircraft}
             updated={picture.data?.updated ?? ""}
             loading={picture.isPending && aircraft.length === 0}
@@ -250,6 +267,7 @@ export function DeskApp() {
             selected={selected}
             onSelect={setSelected}
           />
+          </>
         )}
 
         {(tab === "local") && (
@@ -370,6 +388,13 @@ export function DeskApp() {
 
         {tab === "wire" && (
           <section className="flex flex-col gap-3">
+            <article className="rounded-lg border border-border bg-surface p-4">
+              <p className="font-mono text-xs tracking-widest text-primary">FIRST</p>
+              <p className="mt-2 text-sm leading-relaxed text-muted">
+                {early.data?.note ?? "Reading quake, weather, and cyclone feeds."}
+              </p>
+            </article>
+            <EarlyList items={early.data?.items ?? []} now={now} />
             <article className="rounded-lg border border-border bg-surface p-4">
               <div className="flex items-center justify-between gap-3">
                 <p className="font-mono text-xs tracking-widest text-primary">NEMICO.CO</p>
@@ -510,6 +535,57 @@ export function DeskApp() {
         </div>
       </nav>
     </div>
+  );
+}
+
+function freshAge(iso: string, now: number): string {
+  const then = Date.parse(iso);
+  if (!Number.isFinite(then)) return "";
+  const seconds = Math.max(0, Math.round((now - then) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m ago`;
+  return `${Math.round(seconds / 3600)}h ago`;
+}
+
+const EARLY_KIND: Record<EarlyItem["kind"], string> = {
+  quake: "QUAKE",
+  weather: "WARNING",
+  storm: "STORM",
+  fire: "SATELLITE",
+  headline: "HEADLINE",
+};
+
+function EarlyStrip({ items, now, note }: { items: EarlyItem[]; now: number; note?: string }) {
+  return (
+    <section className="mb-4 flex flex-col gap-2">
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="text-base font-semibold">First</h2>
+        <p className="font-mono text-xs text-primary">30s</p>
+      </div>
+      <p className="text-sm text-muted">{note ?? "Reading sensors before the wires."}</p>
+      <EarlyList items={items} now={now} />
+    </section>
+  );
+}
+
+function EarlyList({ items, now }: { items: EarlyItem[]; now: number }) {
+  if (items.length === 0) return <p className="text-sm text-muted">Nothing new on the sensor feeds.</p>;
+  return (
+    <ul className="flex flex-col gap-2">
+      {items.map((item) => (
+        <li key={item.id}>
+          <a href={item.href} target="_blank" rel="noreferrer" className="block rounded-lg border border-border bg-surface px-3 py-3">
+            <span className="flex items-baseline justify-between gap-3">
+              <span className="font-mono text-xs text-primary">
+                {EARLY_KIND[item.kind]} · {item.source}
+              </span>
+              <span className="font-mono text-xs text-muted">{freshAge(item.time, now)}</span>
+            </span>
+            <span className="mt-1 block text-sm font-semibold leading-snug">{item.title}</span>
+          </a>
+        </li>
+      ))}
+    </ul>
   );
 }
 
